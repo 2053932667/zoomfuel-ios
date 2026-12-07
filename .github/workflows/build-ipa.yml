@@ -1,0 +1,104 @@
+name: Build unsigned IPA
+
+# 只在手动触发和 main 分支推送时跑，避免每次改文档都吃 mac 机时
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ZoomFuel/**"
+      - "project.yml"
+      - "*.zip"
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build:
+    # macos-latest 是最稳的标签，macos-14 已进入下线周期，新仓库常分不到机器
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 兜底：仓库里只放了一个源码 zip（网页上传不支持拖文件夹时用这条路）
+      - name: Unpack source zip
+        run: |
+          if [ ! -f project.yml ]; then
+            echo "没找到 project.yml，尝试解包源码 zip"
+            shopt -s nullglob
+            for z in *.zip; do echo "解包 $z"; unzip -q -o "$z"; done
+          fi
+          echo "--- 工作区根目录 ---"
+          ls -la
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (CODE_SIGNING_ALLOWED=NO)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ZoomFuel.xcodeproj \
+            -scheme ZoomFuel \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: Print compile errors
+        if: failure()
+        run: |
+          echo "===== error: 行 ====="
+          grep -n "error:" build.log | head -80 || true
+
+      - name: Summarize errors
+        if: failure()
+        run: |
+          {
+            echo "### 编译错误"
+            echo '```'
+            grep -n "error:" build.log | head -40 || echo "没有匹配到 error: 行"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package unsigned IPA
+        if: success()
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/ZoomFuel.app out/Payload/
+          cd out
+          zip -qry ZoomFuel-unsigned.ipa Payload
+          ls -lh ZoomFuel-unsigned.ipa
+          shasum -a 256 ZoomFuel-unsigned.ipa | tee ZoomFuel-unsigned.sha256
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZoomFuel-unsigned-ipa
+          path: |
+            out/ZoomFuel-unsigned.ipa
+            out/ZoomFuel-unsigned.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
