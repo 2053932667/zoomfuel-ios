@@ -1,35 +1,44 @@
 name: Build unsigned IPA
 
-# 只在手动触发和 main 分支推送时跑，避免每次改文档都吃 mac 机时
+# 仓库里只需要两样东西：这份 workflow + 根目录的源码 zip。
+# 改代码只要重新上传同名 zip 覆盖，提交即触发构建。
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - "ZoomFuel/**"
-      - "project.yml"
+      - "sources.zip"
+      - "src-for-upload.zip"
       - "*.zip"
       - ".github/workflows/build-ipa.yml"
 
 jobs:
   build:
-    # macos-latest 是最稳的标签，macos-14 已进入下线周期，新仓库常分不到机器
     runs-on: macos-latest
     timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
 
-      # 兜底：仓库里只放了一个源码 zip（网页上传不支持拖文件夹时用这条路）
       - name: Unpack source zip
         run: |
-          if [ ! -f project.yml ]; then
-            echo "没找到 project.yml，尝试解包源码 zip"
-            shopt -s nullglob
-            for z in *.zip; do echo "解包 $z"; unzip -q -o "$z"; done
+          set -euo pipefail
+          ZIP=""
+          for c in sources.zip src-for-upload.zip; do
+            if [ -f "$c" ]; then ZIP="$c"; break; fi
+          done
+          if [ -z "$ZIP" ]; then
+            ZIP=$(ls -1 *.zip 2>/dev/null | head -1 || true)
           fi
-          echo "--- 工作区根目录 ---"
+          test -n "$ZIP" || { echo "根目录没有源码 zip"; exit 1; }
+          echo "使用 $ZIP 解包"
+          # 清掉仓库里可能残留的旧源码，避免新旧文件混在一起编译
+          rm -rf ZoomFuel project.yml ZoomFuel.xcodeproj
+          unzip -q -o "$ZIP" -d .
+          echo "--- 解包后根目录 ---"
           ls -la
+          test -f project.yml || { echo "zip 结构不对：根层缺 project.yml"; exit 1; }
+          test -d ZoomFuel || { echo "zip 结构不对：根层缺 ZoomFuel/"; exit 1; }
 
       - name: Show toolchain
         run: |
@@ -61,7 +70,7 @@ jobs:
         if: failure()
         run: |
           echo "===== error: 行 ====="
-          grep -n "error:" build.log | head -80 || true
+          grep -n "error:" build.log | head -100 || true
 
       - name: Summarize errors
         if: failure()
